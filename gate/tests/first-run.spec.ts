@@ -262,14 +262,22 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     const root = page.locator('[data-testid="onboarding-chat"], [data-testid="onboarding-flow"]').first();
     await expect(root).toBeVisible({ timeout: 120_000 });
     facts.onboardingLayout = await root.getAttribute("data-testid");
-    if (!(await visible(page, '[data-testid="onb-uc-coding"]'))) {
-      // Re-opened on a later step (progress is saved): go back to the use cases.
-      await page.locator('[data-testid="ocs-answer-usecases"] .ocs-edit').click({ timeout: 10_000 }).catch(() => {});
+    if (await visible(page, '[data-testid="onb-story-welcome"]')) {
+      // 2026.11.35+: the story onboarding (Welcome → AI brain → goal → first win → plan)
+      // opens on a Welcome step; the use cases come after the brain.
+      facts.onboardingLayout = `${facts.onboardingLayout} (story)`;
+      await shot(page, "story-welcome");
+      await page.locator('[data-testid="onb-next"]').click();
+    } else {
+      if (!(await visible(page, '[data-testid="onb-uc-coding"]'))) {
+        // Re-opened on a later step (progress is saved): go back to the use cases.
+        await page.locator('[data-testid="ocs-answer-usecases"] .ocs-edit').click({ timeout: 10_000 }).catch(() => {});
+      }
+      await page.locator('[data-testid="onb-uc-coding"]').click();
+      await page.locator('[data-testid="onb-uc-assistant"]').click();
+      await shot(page, "usecases");
+      await page.locator('[data-testid="onb-next"]').click();
     }
-    await page.locator('[data-testid="onb-uc-coding"]').click();
-    await page.locator('[data-testid="onb-uc-assistant"]').click();
-    await shot(page, "usecases");
-    await page.locator('[data-testid="onb-next"]').click();
     await expect(page.locator('[data-testid^="onb-brain-card-"]:not(.is-skeleton)').first()).toBeVisible({ timeout: 90_000 });
     const cards = await page.locator('[data-testid^="onb-brain-card-"]:not([data-testid$="-state"])').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("onb-brain-card-", "")));
     facts.brainCards = cards;
@@ -392,7 +400,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 5. Advance to voice ─────────────────────────────────────────────────
   await check(page, "to-voice", "Continue through Channels to Voice", async () => {
-    await advanceUntil(page, async () => (await visible(page, '[data-testid="onb-voice-later"]')) || (await visible(page, "ib-local-voice-setup")), 6);
+    await advanceUntil(page, async () => (await visible(page, '[data-testid="onb-voice-later"]')) || (await visible(page, "ib-local-voice-setup")), 10);
     return "voice step reached";
   });
 
@@ -471,7 +479,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 7. Phone step: Tailscale remote access (sibling run feat/onboarding-tailscale)
   await check(page, "remote-access-tailscale", "Phone step: Tailscale remote access — status RPC + download/sign-in open the system browser", async () => {
-    await advanceUntil(page, async () => visible(page, '[data-testid="onb-phone"]'), 6);
+    await advanceUntil(page, async () => visible(page, '[data-testid="onb-phone"]'), 8);
     const st: any = await rpc(page, "network.tailscale.remote.status", {}, 60_000).catch((e) => {
       throw new Error(`network.tailscale.remote.status failed: ${String(e?.message ?? e)}`);
     });
@@ -507,7 +515,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 8. Finish onboarding → first chat ───────────────────────────────────
   await check(page, "finish-onboarding", "Phone / Privacy / Plan / Finish", async () => {
-    await advanceUntil(page, async () => visible(page, '[data-testid="onb-finish"]'), 8);
+    await advanceUntil(page, async () => visible(page, '[data-testid="onb-finish"]'), 10);
     await page.locator('[data-testid="onb-finish"]').click();
     await expect(page.locator('[data-testid="onb-done"]')).toBeVisible({ timeout: 60_000 });
     await shot(page, "done");
@@ -595,6 +603,9 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     return `"${text}" (app v${facts.appVersion}, feed v${feedVersion})`;
   });
 
+  // 2026.11.35+: a guided tour starts after onboarding; its overlay takes the clicks. Close it.
+  await closeTour(page);
+
   // ── 10. External links go to the system browser ─────────────────────────
   await check(page, "external-links", "External links open in the system browser (openExternal), never in-app", async () => {
     const results: string[] = [];
@@ -647,6 +658,27 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     return results.join("\n");
   });
 
+  // ── 11. Learn is open on a free install (2026.11.35+) ───────────────────
+  await check(page, "learn-free", "Learn + the 7-day challenge open on a free install: 3 paths with Mission 1, no account", async () => {
+    await closeTour(page);
+    await page.goto(`${facts.gatewayUrl}/learn?tab=missions`);
+    await closeTour(page);
+    if (!(await visible(page, "[data-learn-tabs]"))) await page.goto(`${facts.gatewayUrl}/learn?tab=missions`);
+    await expect(page.locator("[data-learn-tabs]").first()).toBeVisible({ timeout: 60_000 });
+    const ok = await until(async () => {
+      if (await visible(page, "[data-missions-error]")) return "error";
+      return (await visible(page, "[data-path-cards] [data-path]")) ? "ok" : null;
+    }, 90_000, 1000);
+    await shot(page, "learn-missions");
+    if (ok !== "ok") {
+      const why = (await page.locator("[data-missions-error]").first().textContent().catch(() => ""))?.replace(/\s+/g, " ").trim();
+      throw new Error(`missions did not load: ${why || "timed out"}`);
+    }
+    const paths = await page.locator("[data-path-cards] [data-path]").evaluateAll((els) => els.map((e) => e.getAttribute("data-path")));
+    if (paths.length < 3) throw new Error(`only ${paths.length} paths: ${paths.join(", ")}`);
+    return `paths: ${paths.join(", ")}`;
+  });
+
   finish();
 });
 
@@ -655,6 +687,14 @@ function finish() {
   writeResults();
   const failed = checks.filter((c) => c.status === "fail");
   expect(failed.map((c) => `${c.id}: ${c.detail.split("\n")[0]}`), "release gate checks").toEqual([]);
+}
+
+/** Close a running guided tour (Escape is its close key); it can also route pages. */
+async function closeTour(p: Page) {
+  for (let i = 0; i < 3; i++) {
+    await p.keyboard.press("Escape").catch(() => {});
+    await sleep(400);
+  }
 }
 
 async function backToBrainCards(p: Page) {
@@ -670,6 +710,7 @@ async function backToBrainCards(p: Page) {
     // Reloaded onto another step: chat layout → "Change" on the brain turn; console → the rail.
     if (await visible(p, '[data-testid="ocs-answer-model"] .ocs-edit')) await p.locator('[data-testid="ocs-answer-model"] .ocs-edit').first().click().catch(() => {});
     else if (await visible(p, '[data-testid="onb-uc-coding"]')) await p.locator('[data-testid="onb-next"]').click().catch(() => {});
+    else if (await visible(p, '[data-testid="onb-story-welcome"]')) await p.locator('[data-testid="onb-next"]').click().catch(() => {});
     else await p.locator('.sob-node[aria-label^="Step 2"]').first().click().catch(() => {});
     await until(async () => visible(p, '[data-testid^="onb-brain-card-"]'), 30_000, 1000);
   }
