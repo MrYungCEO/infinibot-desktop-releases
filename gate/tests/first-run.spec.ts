@@ -196,13 +196,56 @@ test.afterAll(async () => {
     }
   }
   writeResults();
+  const appPid = app?.process().pid;
   try {
     await Promise.race([app?.evaluate(({ app: a }) => a.quit()), sleep(5000)]);
   } catch {
     /* already gone */
   }
   await Promise.race([app?.close().catch(() => {}), sleep(10_000)]);
+  // Anything of the app's still alive 15 s after quit is recorded (it would be an orphan on a
+  // user's machine too) and then killed: a leftover child holding the app's stdio kept the
+  // Playwright worker, and the whole job, waiting until the 80-minute step timeout.
+  if (appPid && process.platform === "linux") {
+    await sleep(5000);
+    const left = descendants(appPid);
+    const lines = left.map((p) => `${p.pid} ${p.cmd}`);
+    facts.lingeringAfterQuit = lines;
+    if (lines.length) console.log(`[gate] lingering after quit:\n${lines.join("\n")}`);
+    for (const p of left) {
+      try {
+        process.kill(p.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+    writeResults();
+  }
 });
+
+/** Live descendants of a pid (Linux /proc), incl. ones re-parented after their parent exited, matched by session. */
+function descendants(root: number): Array<{ pid: number; cmd: string }> {
+  const procs: Array<{ pid: number; ppid: number; sid: number; cmd: string }> = [];
+  for (const d of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
+      const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const cmd = fs.readFileSync(`/proc/${d}/cmdline`, "utf8").replace(/\0/g, " ").trim().slice(0, 200);
+      procs.push({ pid: Number(d), ppid: Number(f[1]), sid: Number(f[3]), cmd });
+    } catch {
+      /* gone */
+    }
+  }
+  const me = process.pid;
+  const sid = procs.find((p) => p.pid === root)?.sid;
+  const out = new Set<number>([root]);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const p of procs) if (!out.has(p.pid) && out.has(p.ppid)) (out.add(p.pid), (changed = true));
+  }
+  return procs.filter((p) => p.pid !== me && p.cmd && (out.has(p.pid) || (sid !== undefined && p.sid === sid && /InfiniBot|infinibot|\.mount_|electron/i.test(p.cmd))));
+}
 
 test("brand-new user: install → onboarding → brains → voice → chat → update → links", async () => {
   const args = (process.env.IB_GATE_APP_ARGS ?? (process.platform === "linux" ? "--disable-gpu" : "")).split(" ").filter(Boolean);
