@@ -237,17 +237,90 @@ jobs:
           path: gate/out
           if-no-files-found: warn
 
+  # An INSTALLED app updates itself to this candidate, in the app, with its data
+  # intact. 2026.12.13 - 2026.12.17 shipped an updater that could never install
+  # anything: every check above tests a fresh install, none tested an update.
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Last release whose own updater can still reach a new version.
+          - { name: "published 2026.12.12 to candidate", from: "2026.12.12", scenario: large }
+          # The candidate's own updater (what the NEXT release depends on): it
+          # updates to itself, announced as a higher version.
+          - { name: "candidate updater, fresh profile", from: candidate, scenario: fresh }
+          - { name: "candidate updater, busy profile, broken downloads", from: candidate, scenario: churn, flaky: "1" }
+          - { name: "candidate updater, locked file then Try again", from: candidate, scenario: locked, retry: "1", lock: "150" }
+    name: windows update (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 50
+    outputs:
+      sha256: ${{ steps.dl.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: gate }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Download the candidate and the version to start from
+        id: dl
+        run: |
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p InfiniBot-Setup-x64.exe -D "$env:RUNNER_TEMP\new"
+          $new = "$env:RUNNER_TEMP\new\InfiniBot-Setup-x64.exe"
+          $sha = (Get-FileHash $new -Algorithm SHA256).Hash.ToLower()
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+          if ("${{ inputs.expected_exe_sha256 }}" -and "${{ inputs.expected_exe_sha256 }}" -ne $sha) { throw "exe sha256 mismatch" }
+          $old = $new
+          if ('${{ matrix.from }}' -ne 'candidate') {
+            gh release download "v${{ matrix.from }}" -R "${{ github.repository }}" -p InfiniBot-Setup-x64.exe -D "$env:RUNNER_TEMP\old"
+            $old = "$env:RUNNER_TEMP\old\InfiniBot-Setup-x64.exe"
+          }
+          "IB_UPD_CANDIDATE=$new" >> $env:GITHUB_ENV
+          "IB_UPD_OLD=$old" >> $env:GITHUB_ENV
+      - name: Install the old version for the current user
+        timeout-minutes: 15
+        run: |
+          $p = Start-Process $env:IB_UPD_OLD -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(800000)) { throw "installer still running" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 2 -Filter InfiniBot.exe | Select-Object -First 1
+          if (-not $exe) { throw "not installed (installer exit $($p.ExitCode))" }
+          "IB_UPD_APP=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Update in the app
+        working-directory: gate/update
+        env:
+          IB_UPD_SCENARIO: ${{ matrix.scenario }}
+          IB_UPD_FLAKY: ${{ matrix.flaky }}
+          IB_UPD_RETRY: ${{ matrix.retry }}
+          IB_UPD_LOCK_SECS: ${{ matrix.lock }}
+        run: |
+          $v = '${{ inputs.tag }}'.TrimStart('v')
+          $env:IB_UPD_INSTALLED = $v
+          $env:IB_UPD_VERSION = if ('${{ matrix.from }}' -eq 'candidate') { '2099.1.1' } else { $v }
+          npm init -y | Out-Null; npm install --no-audit --no-fund "playwright@$env:PLAYWRIGHT_VERSION"
+          node update-e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-update-${{ matrix.from }}-${{ matrix.scenario }}
+          path: gate/update/out-update
+          if-no-files-found: warn
+
   verdict:
-    needs: [windows, linux]
+    needs: [windows, linux, update]
     runs-on: ubuntu-latest
     steps:
       - name: Write verdict
         run: |
           EXE=${{ needs.windows.outputs.sha256 }}; APP=${{ needs.linux.outputs.sha256 }}
+          [ "$EXE" = "${{ needs.update.outputs.sha256 }}" ] || { echo "the update test ran on a different exe"; exit 1; }
           mkdir -p v
           cat > v/verdict.json <<EOF
           {
             "result": "pass",
+            "windows_update": "pass",
             "tag": "${{ inputs.tag }}",
             "exe_sha256": "$EXE",
             "appimage_sha256": "$APP",

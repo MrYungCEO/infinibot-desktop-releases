@@ -38,7 +38,8 @@ while read -r ART_ID RUN_ID; do
   (cd "$TMP/v" && unzip -q ../v.zip) || continue
   V="$TMP/v/verdict.json"
   [ -f "$V" ] || continue
-  if grep -q '"result": *"pass"' "$V" && grep -q "\"exe_sha256\": *\"$EXE_SHA\"" "$V" \
+  # Verdicts without windows_update come from a gate that never tested an update.
+  if grep -q '"result": *"pass"' "$V" && grep -q '"windows_update": *"pass"' "$V" && grep -q "\"exe_sha256\": *\"$EXE_SHA\"" "$V" \
      && grep -q "\"appimage_sha256\": *\"$APP_SHA\"" "$V"; then
     echo "release gate PASSED: $URL"
     exit 0
