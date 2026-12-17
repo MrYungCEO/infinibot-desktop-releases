@@ -21,6 +21,7 @@ tar -C "$HERE" --exclude=node_modules --exclude=out --exclude=release-gate.yml -
 cd "$TMP/r"
 git add -A
 if git diff --cached --quiet; then echo "releases repo already up to date"; exit 0; fi
-git -c user.name="$(git -C "$HERE" config user.name)" -c user.email="$(git -C "$HERE" config user.email)" commit -qm "$MSG"
+# Public repo: never sign with the local (private) git email.
+git -c user.name=MrYungCEO -c user.email=MrYungCEO@users.noreply.github.com commit -qm "$MSG"
 git push -q origin HEAD
 echo "pushed $(git rev-parse --short HEAD) to $REPO"

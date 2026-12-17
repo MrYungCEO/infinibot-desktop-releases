@@ -141,7 +141,11 @@ async function main() {
   await page.locator("#fr-go").click();
   const want = {};
   // A fast old updater may download and restart before the first gateway boot ends.
-  await Promise.race([page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 600_000 }).catch((e) => { if (!gone) throw e; }), exited]);
+  await Promise.race([page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 600_000 }).catch(async (e) => {
+    // The window closes a moment before the process does.
+    await Promise.race([exited, sleep(60_000)]);
+    if (!gone) throw e;
+  }), exited]);
   await sleep(1000);
   const gw = gone ? null : new URL(page.url()).origin;
   log(gone ? "app already left to install" : "gateway up", gw ?? "", "state", state);
