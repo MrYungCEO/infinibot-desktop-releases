@@ -47,13 +47,16 @@ const sha = (f, alg = "sha256", enc = "hex") => {
   return h.digest(enc);
 };
 
+// The local feed offers nothing new until the user data is in place; a fast
+// machine otherwise updates during first boot, before there is data to keep.
+let feedOpen = false;
 async function localFeed() {
   const size = fs.statSync(CANDIDATE).size, sum = sha(CANDIDATE, "sha512", "base64"), name = "InfiniBot-Setup-x64.exe";
   let cuts = process.env.IB_UPD_FLAKY === "1" ? 2 : 0;
-  const yml = `version: ${process.env.IB_UPD_VERSION}\nfiles:\n  - url: ${name}\n    sha512: ${sum}\n    size: ${size}\npath: ${name}\nsha512: ${sum}\nreleaseDate: '${new Date().toISOString()}'\n`;
+  const yml = () => `version: ${feedOpen ? process.env.IB_UPD_VERSION : facts.before}\nfiles:\n  - url: ${name}\n    sha512: ${sum}\n    size: ${size}\npath: ${name}\nsha512: ${sum}\nreleaseDate: '${new Date().toISOString()}'\n`;
   const srv = http.createServer((req, res) => {
     facts.requests.push(`+${secs()}s ${req.method} ${req.url.split("?")[0]}`);
-    if (req.url.includes("latest.yml")) return void res.end(yml);
+    if (req.url.includes("latest.yml")) return void res.end(yml());
     if (!req.url.includes(name)) return void res.writeHead(404).end();
     res.writeHead(200, { "content-length": size });
     if (cuts > 0) {
@@ -152,15 +155,20 @@ async function main() {
   if (!gone) Object.assign(want, await seed(state));
   facts.seeded = Object.keys(want).length;
   log(`seeded ${facts.seeded} files`);
+  feedOpen = true;
   save();
 
   // The app checks by itself 30 s after launch; ask too, so a slow seed can't hide it.
   const bridge = (fn) => page.evaluate(async (f) => { const u = window.desktopUpdater; return u?.[f] ? await u[f]() : null; }, fn);
   if (!gone) void bridge("check").catch(() => {});
+  const asked = Date.now();
+  let askedAgain = !CANDIDATE;
   let last = "", retries = 0;
   for (const end = Date.now() + 25 * 60_000; !gone && Date.now() < end; await sleep(700)) {
     const s = await Promise.race([bridge("getState").catch(() => null), sleep(5000)]);
     if (!s) continue;
+    // The app's own first check may have been in flight when the feed opened.
+    if (!askedAgain && Date.now() - asked > 20_000 && /idle|not-available|up-to-date/.test(s.status)) { askedAgain = true; void bridge("check").catch(() => {}); }
     const key = [s.status, s.stage ?? "", s.backingUp ? "backing-up" : "", s.error ?? ""].join(" ").trim();
     if (key !== last) { last = key; facts.states.push({ at: secs(), status: s.status, backingUp: !!s.backingUp, stage: s.stage, version: s.version, error: s.error, reason: s.reason }); log("state:", key); save(); }
     if (s.status === "error") {
@@ -192,8 +200,10 @@ async function main() {
   try { fs.cpSync(path.join(facts.userData, "logs", "updater.log"), path.join(OUT, "updater.log")); } catch { facts.updaterLog = "missing"; }
   // The installer rewrites app-update.yml, so our feed override is gone once it really ran.
   facts.replaced = CANDIDATE ? !stamp() : facts.after !== facts.before;
+  // Updaters before 2026.12.13 took no backup.
+  const NO_BACKUP_STEP = facts.before.localeCompare("2026.12.13", "en", { numeric: true }) < 0;
   const expectAfter = process.env.IB_UPD_INSTALLED || process.env.IB_UPD_VERSION;
-  facts.ok = gone && facts.replaced && facts.relaunched && facts.after === expectAfter && bad.length === 0 && (facts.before === "2026.12.12" || facts.backups.some((b) => b.holdsSeed)) && !(facts.external ?? []).length
+  facts.ok = gone && facts.replaced && facts.relaunched && facts.after === expectAfter && bad.length === 0 && (!CANDIDATE || facts.seeded > 0) && (NO_BACKUP_STEP || facts.backups.some((b) => b.holdsSeed)) && !(facts.external ?? []).length
     && (process.env.IB_UPD_RETRY !== "1" || retries > 0) && (process.env.IB_UPD_FLAKY !== "1" || facts.requests.filter((r) => r.includes(".exe")).length >= 3);
   save();
   console.log("\n===== RESULT\n" + JSON.stringify({ ...facts, userData: undefined }, null, 1));
