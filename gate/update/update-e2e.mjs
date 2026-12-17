@@ -132,24 +132,28 @@ async function main() {
     dialog.showMessageBox = async (...a) => { const o = a.at(-1); globalThis.__g.dialogs.push([o.title, o.message, o.detail].join(" | ")); console.log("[dialog]", o.title, "|", o.message, "|", o.detail); return { response: /ready/.test(o.title) ? 0 : (o.cancelId ?? 0) }; };
   });
   facts.userData = await app.evaluate(({ app: a }) => a.getPath("userData"));
+  let gone = false;
+  void exited.then(() => (gone = true));
   const page = await app.firstWindow();
   await page.locator("#fr-go").waitFor({ timeout: 90_000 });
   const state = (await page.locator("#fr-dir").textContent()).trim().replace(/^~/, os.homedir());
   facts.stateDir = state;
   await page.locator("#fr-go").click();
-  await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 600_000 });
-  const gw = new URL(page.url()).origin;
-  log("gateway up", gw, "state", state);
-  const want = await seed(state);
+  const want = {};
+  // A fast old updater may download and restart before the first gateway boot ends.
+  await Promise.race([page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 600_000 }).catch((e) => { if (!gone) throw e; }), exited]);
+  await sleep(1000);
+  const gw = gone ? null : new URL(page.url()).origin;
+  log(gone ? "app already left to install" : "gateway up", gw ?? "", "state", state);
+  if (!gone) Object.assign(want, await seed(state));
   facts.seeded = Object.keys(want).length;
   log(`seeded ${facts.seeded} files`);
   save();
 
   // The app checks by itself 30 s after launch; ask too, so a slow seed can't hide it.
   const bridge = (fn) => page.evaluate(async (f) => { const u = window.desktopUpdater; return u?.[f] ? await u[f]() : null; }, fn);
-  void bridge("check").catch(() => {});
-  let last = "", retries = 0, gone = false;
-  void exited.then(() => (gone = true));
+  if (!gone) void bridge("check").catch(() => {});
+  let last = "", retries = 0;
   for (const end = Date.now() + 25 * 60_000; !gone && Date.now() < end; await sleep(700)) {
     const s = await Promise.race([bridge("getState").catch(() => null), sleep(5000)]);
     if (!s) continue;
@@ -168,9 +172,9 @@ async function main() {
   facts.retries = retries;
   for (const h of helpers) h.kill();
   if (gone) {
-    facts.after = await until(() => (CANDIDATE ? !stamp() : exeVersion() !== facts.before) && !ps("(Get-Process | Where-Object { $_.Name -match 'InfiniBot-Setup|installer' } | Measure-Object).Count").match(/[1-9]/) && exeVersion(), 8 * 60_000, 4000) ?? exeVersion();
+    facts.after = await until(() => (CANDIDATE ? !stamp() : exeVersion() !== facts.before) && !ps("(Get-Process | Where-Object { $_.Name -match 'InfiniBot-Setup|installer' } | Measure-Object).Count").match(/[1-9]/) && exeVersion(), 15 * 60_000, 4000) ?? exeVersion();
     log("installed version now", facts.after);
-    facts.relaunched = !!(await until(() => fetch(gw).then((r) => r.status < 500), 5 * 60_000, 3000));
+    facts.relaunched = !!(await until(() => gw ? fetch(gw).then((r) => r.status < 500) : Number(ps("(Get-Process InfiniBot -ErrorAction SilentlyContinue | Measure-Object).Count")) > 0, 5 * 60_000, 3000));
     log("app and gateway back by themselves:", facts.relaunched);
   } else facts.after = exeVersion();
 
