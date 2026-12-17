@@ -174,7 +174,18 @@ async function main() {
     if (s.status === "error") {
       await page.screenshot({ path: path.join(OUT, `error-${retries}.png`) }).catch(() => {});
       if (process.env.IB_UPD_RETRY !== "1" || retries >= 3) break;
-      retries++; await sleep(8000); log("in-app retry"); await bridge("retry");
+      // As a person would: the card has to come up in the window, and its main
+      // button has to restart the step. The gateway may still be starting again.
+      retries++;
+      const button = page.getByRole("button", { name: "Try again" }).first();
+      const t = Date.now();
+      await button.waitFor({ timeout: 180_000 });
+      facts.retryButton = { after: Math.round((Date.now() - t) / 1000), text: (await page.locator("body").innerText()).match(/[^\n]*didn't finish[^]{0,240}/)?.[0] ?? null };
+      await page.screenshot({ path: path.join(OUT, `error-card-${retries}.png`) });
+      log("Try again visible after", facts.retryButton.after, "s; clicking it");
+      await button.click();
+      last = "";
+      await sleep(1500);
     }
   }
   if (!gone) {
