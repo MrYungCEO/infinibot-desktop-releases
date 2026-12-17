@@ -283,8 +283,17 @@ jobs:
       - name: Install the old version for the current user
         timeout-minutes: 15
         run: |
-          $p = Start-Process $env:IB_UPD_OLD -ArgumentList '/S' -PassThru
-          if (-not $p.WaitForExit(800000)) { throw "installer still running" }
+          # Installers up to 2026.12.17 can crash at random on a first install
+          # (0xC0000005, see electron/scripts/patch-nsis-template.cjs). That is not
+          # what this job tests, so a published one gets two more goes. The
+          # candidate gets none: it has the fix and must install first time.
+          $tries = if ('${{ matrix.from }}' -eq 'candidate') { 1 } else { 3 }
+          for ($i = 1; $i -le $tries; $i++) {
+            $p = Start-Process $env:IB_UPD_OLD -ArgumentList '/S' -PassThru
+            if (-not $p.WaitForExit(800000)) { throw "installer still running" }
+            "install try $i, exit $($p.ExitCode)"
+            if ($p.ExitCode -ne -1073741819) { break }
+          }
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 2 -Filter InfiniBot.exe | Select-Object -First 1
           if (-not $exe) { throw "not installed (installer exit $($p.ExitCode))" }
           "IB_UPD_APP=$($exe.FullName)" >> $env:GITHUB_ENV
