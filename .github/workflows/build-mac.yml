@@ -46,8 +46,16 @@ jobs:
         run: |
           set -euo pipefail
           for a in arm64 x64; do
-            IB_DESKTOP_STAGE="$RUNNER_TEMP/in/stage-$a" IB_DESKTOP_OUT="$RUNNER_TEMP/out-$a" \
-              npx electron-builder --config electron-builder.mac.cjs --mac dmg zip --$a --publish never
+            ok=0
+            for try in 1 2 3; do
+              # known hdiutil "Resource busy" flake on hosted runners: detach leftovers and retry
+              for d in $(hdiutil info | awk '/^\/dev\/disk[0-9]+ /{print $1}' | sed 's/s[0-9]*$//' | sort -u); do hdiutil detach -force "$d" >/dev/null 2>&1 || true; done
+              rm -rf "$RUNNER_TEMP/out-$a"
+              if IB_DESKTOP_STAGE="$RUNNER_TEMP/in/stage-$a" IB_DESKTOP_OUT="$RUNNER_TEMP/out-$a" \
+                npx electron-builder --config electron-builder.mac.cjs --mac dmg zip --$a --publish never; then ok=1; break; fi
+              echo "attempt $try for $a failed"; sleep 15
+            done
+            [ "$ok" = 1 ] || exit 1
           done
           mkdir -p "$RUNNER_TEMP/rel"
           cp "$RUNNER_TEMP"/out-*/InfiniBot-*.dmg "$RUNNER_TEMP"/out-*/InfiniBot-*.zip "$RUNNER_TEMP/rel/"
