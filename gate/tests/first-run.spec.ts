@@ -702,7 +702,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
   });
 
   // ── 11. Learn is open on a free install (2026.11.35+) ───────────────────
-  await check(page, "learn-free", "Learn + the 7-day challenge open on a free install: 3 paths with Mission 1, no account", async () => {
+  await check(page, "learn-free", "Learn + the 7-day challenge open on a free install: path cards with Mission 1, no account", async () => {
     await closeTour(page);
     await page.goto(`${facts.gatewayUrl}/learn?tab=missions`);
     await closeTour(page);
@@ -718,7 +718,8 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
       throw new Error(`missions did not load: ${why || "timed out"}`);
     }
     const paths = await page.locator("[data-path-cards] [data-path]").evaluateAll((els) => els.map((e) => e.getAttribute("data-path")));
-    if (paths.length < 3) throw new Error(`only ${paths.length} paths: ${paths.join(", ")}`);
+    // 2026.12.22: Digital Product was folded into the Monetized Social Media Page path (fbb7d2a73) on purpose, so two paths is the shipped lineup.
+    if (paths.length < 2 || !paths.includes("ai-agency") || !paths.includes("social-agency")) throw new Error(`only ${paths.length} paths: ${paths.join(", ")}`);
     return `paths: ${paths.join(", ")}`;
   });
 
