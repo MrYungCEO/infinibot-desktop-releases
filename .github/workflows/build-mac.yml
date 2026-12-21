@@ -1,0 +1,60 @@
+# Builds the macOS InfiniBot Desktop installers (dmg + zip, x64 + arm64) on a real
+# macOS runner. Linux cannot build a dmg. The per-arch production bundles
+# (mac-stage-<arch>.tar.gz, made by scripts/desktop/stage-bundle.mjs --platform darwin)
+# and electron-src.tar.gz are release assets on the (draft) release <tag>.
+name: build-mac
+run-name: "build mac ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Release tag holding the mac stage assets", required: true }
+permissions: { contents: write }
+env: { GH_TOKEN: "${{ github.token }}" }
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Fetch inputs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
+          for n in electron-src.tar.gz mac-stage-arm64.tar.gz mac-stage-x64.tar.gz; do
+            gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -p "$n"
+          done
+          mkdir electron && tar -xzf electron-src.tar.gz -C electron
+          mkdir stage-arm64 stage-x64
+          tar -xzf mac-stage-arm64.tar.gz -C stage-arm64
+          tar -xzf mac-stage-x64.tar.gz -C stage-x64
+          rm -f *.tar.gz
+          du -sh stage-*
+      - name: Install electron-builder
+        working-directory: ${{ runner.temp }}/in/electron
+        run: npm install --include=dev --no-audit --no-fund
+      - name: Mac config
+        working-directory: ${{ runner.temp }}/in/electron
+        run: |
+          cat > electron-builder.mac.cjs <<'EOF'
+          const base = require("./electron-builder.release.cjs");
+          module.exports = { ...base, mac: { ...base.mac, icon: "assets/icon.png", identity: null, hardenedRuntime: false, target: [{ target: "dmg" }, { target: "zip" }], artifactName: "InfiniBot-${arch}.${ext}" }, dmg: { artifactName: "InfiniBot-${arch}.${ext}" } };
+          EOF
+      - name: Build arm64 + x64
+        working-directory: ${{ runner.temp }}/in/electron
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+        run: |
+          set -euo pipefail
+          for a in arm64 x64; do
+            IB_DESKTOP_STAGE="$RUNNER_TEMP/in/stage-$a" IB_DESKTOP_OUT="$RUNNER_TEMP/out-$a" \
+              npx electron-builder --config electron-builder.mac.cjs --mac dmg zip --$a --publish never
+          done
+          mkdir -p "$RUNNER_TEMP/rel"
+          cp "$RUNNER_TEMP"/out-*/InfiniBot-*.dmg "$RUNNER_TEMP"/out-*/InfiniBot-*.zip "$RUNNER_TEMP/rel/"
+          ls -la "$RUNNER_TEMP/rel"
+      - name: Sanity (launch binary version check, mount dmg)
+        run: |
+          set -x
+          for d in "$RUNNER_TEMP"/rel/*.dmg; do hdiutil attach "$d" -nobrowse -mountpoint /tmp/m && ls /tmp/m && hdiutil detach /tmp/m; done
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-installers, path: "${{ runner.temp }}/rel/*", retention-days: 5 }
