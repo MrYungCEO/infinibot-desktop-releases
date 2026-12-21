@@ -8,11 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       tag: { description: "Release tag holding the mac stage assets", required: true }
+      runner: { description: "macOS runner label", required: false, default: "macos-latest" }
 permissions: { contents: write }
 env: { GH_TOKEN: "${{ github.token }}" }
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/setup-node@v4
